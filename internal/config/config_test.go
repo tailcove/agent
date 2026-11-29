@@ -367,3 +367,65 @@ func TestTheHeartbeatSettingsAreValidatedStrictly(t *testing.T) {
 		t.Errorf("an interval under the minimum should be refused, got %v", err)
 	}
 }
+
+func TestSecretMaskingIsOnByDefault(t *testing.T) {
+	t.Setenv("TAILCOVE_TOKEN", "")
+	t.Setenv("TAILCOVE_MASK_SECRETS", "")
+	t.Setenv("TAILCOVE_SECRET_KEYS", "")
+
+	cfg, err := Load(write(t, `{"token":"abc","logs":[{"path":"/a.log"}]}`), host)
+	if err != nil || !cfg.MaskSecretsEnabled() || len(cfg.SecretKeys) != 0 {
+		t.Fatalf("unexpected masking defaults: %v %v %v", cfg.MaskSecretsEnabled(), cfg.SecretKeys, err)
+	}
+}
+
+func TestSecretMaskingIsSetByFileOrEnvironment(t *testing.T) {
+	t.Setenv("TAILCOVE_TOKEN", "")
+	t.Setenv("TAILCOVE_MASK_SECRETS", "")
+	t.Setenv("TAILCOVE_SECRET_KEYS", "")
+
+	file, err := Load(write(t, `{"token":"abc","logs":[{"path":"/a.log"}],"mask_secrets":false,"secret_keys":["customer_ssn","card-pin"]}`), host)
+	if err != nil || file.MaskSecretsEnabled() || strings.Join(file.SecretKeys, ",") != "customer_ssn,card-pin" {
+		t.Fatalf("file: %v %v %v", file.MaskSecretsEnabled(), file.SecretKeys, err)
+	}
+
+	t.Setenv("TAILCOVE_MASK_SECRETS", "true")
+	t.Setenv("TAILCOVE_SECRET_KEYS", "order_note, iban")
+
+	env, err := Load(write(t, `{"token":"abc","logs":[{"path":"/a.log"}],"mask_secrets":false,"secret_keys":["x"]}`), host)
+	if err != nil || !env.MaskSecretsEnabled() || strings.Join(env.SecretKeys, ",") != "order_note,iban" {
+		t.Fatalf("environment: %v %v %v", env.MaskSecretsEnabled(), env.SecretKeys, err)
+	}
+}
+
+func TestSecretMaskingSettingsAreValidatedStrictly(t *testing.T) {
+	t.Setenv("TAILCOVE_TOKEN", "abc")
+	t.Setenv("TAILCOVE_SECRET_KEYS", "")
+
+	for _, bad := range []string{"no", "off", "ture", "2"} {
+		t.Setenv("TAILCOVE_MASK_SECRETS", bad)
+
+		if _, err := Load("", host); err == nil || !strings.Contains(err.Error(), "TAILCOVE_MASK_SECRETS") {
+			t.Errorf("TAILCOVE_MASK_SECRETS=%q should be refused, got %v", bad, err)
+		}
+	}
+
+	t.Setenv("TAILCOVE_MASK_SECRETS", "")
+
+	for _, bad := range []string{`" "`, `"-_."`, `"` + strings.Repeat("a", 65) + `"`} {
+		if _, err := Load(write(t, `{"logs":[{"path":"/a.log"}],"secret_keys":[`+bad+`]}`), host); err == nil || !strings.Contains(err.Error(), "secret_keys") {
+			t.Errorf("secret_keys [%s] should be refused, got %v", bad, err)
+		}
+	}
+}
+
+func TestTheExampleConfigurationLoads(t *testing.T) {
+	t.Setenv("TAILCOVE_TOKEN", "")
+	t.Setenv("TAILCOVE_MASK_SECRETS", "")
+	t.Setenv("TAILCOVE_SECRET_KEYS", "")
+
+	cfg, err := Load(filepath.Join("..", "..", "tailcove-agent.example.json"), host)
+	if err != nil || !cfg.MaskSecretsEnabled() {
+		t.Fatalf("the example does not load: %v", err)
+	}
+}

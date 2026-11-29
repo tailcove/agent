@@ -11,6 +11,7 @@ import (
 
 	"github.com/tailcove/agent/internal/config"
 	"github.com/tailcove/agent/internal/hostmetrics"
+	"github.com/tailcove/agent/internal/mask"
 	"github.com/tailcove/agent/internal/sender"
 	"github.com/tailcove/agent/internal/source"
 	"github.com/tailcove/agent/internal/tail"
@@ -50,6 +51,10 @@ type Agent struct {
 
 	// Kube is set when Kubernetes discovery is on (see NewKubernetes).
 	Kube *Kubernetes
+
+	// masker takes secrets out of each line before it becomes an entry; nil
+	// when mask_secrets is off.
+	masker *mask.Masker
 }
 
 // Run starts the log and metric pipelines and returns when both have stopped.
@@ -58,6 +63,10 @@ type Agent struct {
 func (a *Agent) Run(ctx context.Context) {
 	if a.Now == nil {
 		a.Now = time.Now
+	}
+
+	if a.Config.MaskSecretsEnabled() {
+		a.masker = mask.New(a.Config.SecretKeys)
 	}
 
 	var group sync.WaitGroup
@@ -274,6 +283,8 @@ func (a *Agent) routeLines(ctx context.Context, lines <-chan tail.Line, events <
 // encode turns a line into the entry to send and says which source it is for
 // ("" is the main one).
 func (a *Agent) encode(ctx context.Context, line tail.Line) (json.RawMessage, string) {
+	line.Text = a.maskLine(line.Text)
+
 	if a.Kube != nil {
 		if entry, token, ok := a.Kube.Encode(ctx, line, a.Config.Host); ok {
 			return entry, token
@@ -281,6 +292,17 @@ func (a *Agent) encode(ctx context.Context, line tail.Line) (json.RawMessage, st
 	}
 
 	return logEntry(line, a.Config.Host), ""
+}
+
+// maskLine takes the secrets out of a line as it was read, before a reader
+// adds the agent's own fields to it, so none leaves the host. Every reader
+// (files, pods, journald, Docker) calls it.
+func (a *Agent) maskLine(line string) string {
+	if a.masker == nil {
+		return line
+	}
+
+	return a.masker.Line(line)
 }
 
 // batchLines groups lines into requests and records how far each file has been

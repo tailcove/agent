@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tailcove/agent/internal/mask"
 	"github.com/tailcove/agent/internal/source"
 )
 
@@ -309,5 +310,18 @@ func TestAnOverlongEntryIsSkippedWithoutStoppingTheStream(t *testing.T) {
 
 	if last != "after" || events.count() != 1 {
 		t.Fatalf("last %q, %d events", last, events.count())
+	}
+}
+
+func TestTheMessageIsMaskedButNotTheJournalsFields(t *testing.T) {
+	reader := &Reader{Host: "fallback", Mask: mask.New(nil).Line}
+
+	event, _ := reader.entry([]byte(entryJSON("c", map[string]any{"MESSAGE": "auth with token=abc123", "_SYSTEMD_UNIT": "token=keep.service"})))
+
+	var got map[string]any
+	_ = json.Unmarshal(event.Entry, &got)
+
+	if got["message"] != "auth with token=[redacted]" || got["context"].(map[string]any)["journald"].(map[string]any)["unit"] != "token=keep.service" {
+		t.Errorf("entry %v", got)
 	}
 }

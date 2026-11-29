@@ -74,6 +74,9 @@ type Reader struct {
 	Cursor string
 	// Host is named by every entry that has no hostname of its own.
 	Host string
+	// Mask takes the secrets out of an entry's message; nil sends it as it is.
+	// The fields the journal adds (unit, pid, host) are not passed to it.
+	Mask func(string) string
 
 	Emit func(source.Event)
 	Logf func(format string, args ...any)
@@ -262,6 +265,10 @@ func (r *Reader) entry(line []byte) (source.Event, bool) {
 	if message == "" {
 		// A binary message arrives as an array of byte values.
 		message = binaryMessage(fields["MESSAGE"])
+	}
+
+	if r.Mask != nil {
+		message = r.Mask(message)
 	}
 
 	if len(message) > maxMessage {

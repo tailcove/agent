@@ -53,6 +53,9 @@ type Reader struct {
 	// container that is gone for good must not keep its cursor for ever.
 	Keys   func() []string
 	Forget func(key string)
+	// Mask takes the secrets out of a log line before the container's fields
+	// are added to it; nil sends it as it is.
+	Mask func(string) string
 
 	Emit func(source.Event)
 	Logf func(format string, args ...any)
@@ -386,6 +389,10 @@ func (s *containerStream) emit(done tail.Joined) {
 // is passed on as it is, with the host, a time and the container added; any
 // other text becomes a message.
 func (r *Reader) entry(container Container, done tail.Joined) json.RawMessage {
+	if r.Mask != nil {
+		done.Text = r.Mask(done.Text)
+	}
+
 	host := r.hostFor(container)
 	docker := r.context(container, done.Stream)
 	text := strings.TrimSpace(done.Text)
