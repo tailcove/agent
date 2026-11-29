@@ -28,6 +28,7 @@ func (a *Agent) startJournald(ctx context.Context, emit func(source.Event), grou
 		FromBeginning: settings.FromBeginning,
 		Cursor:        a.State.Cursor(journald.Key),
 		Host:          a.Config.Host,
+		Mask:          a.maskLine,
 		Emit:          emit,
 		Logf:          a.logf,
 	}
@@ -76,6 +77,7 @@ func (a *Agent) startDocker(ctx context.Context, emit func(source.Event), group 
 		Resume:        a.State.Cursor,
 		Keys:          func() []string { return a.State.CursorKeys(docker.KeyPrefix) },
 		Forget:        a.State.ForgetCursor,
+		Mask:          a.maskLine,
 		Emit:          emit,
 		Logf:          a.logf,
 		Now:           a.Now,

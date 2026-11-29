@@ -122,6 +122,13 @@ type Config struct {
 	Kubernetes Kubernetes  `json:"kubernetes"`
 	Journald   Journald    `json:"journald"`
 	Docker     Docker      `json:"docker"`
+	// MaskSecrets takes secrets out of every log line before it is sent (on by
+	// default): values of keys such as password, token or api_key, and
+	// credentials known by their shape (JWTs, cloud and API keys, private keys).
+	MaskSecrets *bool `json:"mask_secrets"`
+	// SecretKeys are more key names to treat as secret, compared without case,
+	// -, _, . or spaces, as whole names.
+	SecretKeys []string `json:"secret_keys"`
 }
 
 // MetricsEnabled reports whether host metrics are collected (on by default).
@@ -132,6 +139,11 @@ func (c Config) MetricsEnabled() bool {
 // HeartbeatEnabled reports whether the agent sends its heartbeat (on by default).
 func (c Config) HeartbeatEnabled() bool {
 	return c.Heartbeat.Enabled == nil || *c.Heartbeat.Enabled
+}
+
+// MaskSecretsEnabled reports whether log lines are masked before they are sent (on by default).
+func (c Config) MaskSecretsEnabled() bool {
+	return c.MaskSecrets == nil || *c.MaskSecrets
 }
 
 // Load reads the JSON file at path (when it is not empty), applies the
@@ -283,6 +295,19 @@ func applyEnv(cfg *Config, get func(string) string) error {
 		return err
 	}
 
+	if v := get("TAILCOVE_MASK_SECRETS"); v != "" {
+		enabled, err := ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("TAILCOVE_MASK_SECRETS: %w", err)
+		}
+
+		cfg.MaskSecrets = &enabled
+	}
+
+	if v := get("TAILCOVE_SECRET_KEYS"); v != "" {
+		cfg.SecretKeys = splitList(v)
+	}
+
 	if v := get("TAILCOVE_PROC_ROOT"); v != "" {
 		cfg.Metrics.ProcRoot = v
 	}
@@ -344,6 +369,12 @@ func (c Config) Validate() error {
 
 	if len(c.Logs) == 0 && !c.MetricsEnabled() && !c.Kubernetes.Enabled && !c.Journald.Enabled && !c.Docker.Enabled {
 		return errors.New("nothing to do: no log files are configured, metrics are off, and Kubernetes, journald and Docker are off")
+	}
+
+	for _, key := range c.SecretKeys {
+		if strings.Trim(key, "-_. ") == "" || len(key) > 64 {
+			return fmt.Errorf("secret_keys: %q is not a key name (1 to 64 characters, not only - _ . or spaces)", key)
+		}
 	}
 
 	for i, source := range c.Logs {

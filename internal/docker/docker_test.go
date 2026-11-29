@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tailcove/agent/internal/mask"
 	"github.com/tailcove/agent/internal/source"
 	"github.com/tailcove/agent/internal/tail"
 )
@@ -626,5 +627,29 @@ func TestTheCursorEndsAtTheLatestLineWhicheverStreamIsSentLast(t *testing.T) {
 		if last != "2026-10-27T10:00:01Z" {
 			t.Fatalf("round %d: the last cursor is %s, want the time of the latest line", round, last)
 		}
+	}
+}
+
+func TestTheReaderMasksTheLineButNotTheContainersFields(t *testing.T) {
+	web := Container{ID: id1, Name: "shop-web-1", Image: "shop/web:3", Labels: map[string]string{"team": "password=keep"}}
+	engine := &fakeEngine{containers: []Container{web}, logs: map[string]string{
+		id1: string(frame(1, stamped("2026-10-27T10:00:00Z", "login password=hunter2")+stamped("2026-10-27T10:00:01Z", `{"message":"paid","api_key":"k_1"}`))),
+	}}
+	out := &sink{}
+	reader := &Reader{Client: engine, Host: "node-1", Labels: []string{"team"}, FromBeginning: true, Mask: mask.New(nil).Line, Emit: out.emit, Now: time.Now}
+
+	defer runReader(t, reader)()
+
+	waitFor(t, "two entries", func() bool { return out.count() >= 2 })
+
+	first, second := out.object(t, 0), out.object(t, 1)
+	labels := first["context"].(map[string]any)["docker"].(map[string]any)["labels"].(map[string]any)
+
+	if first["message"] != "login password=[redacted]" || labels["team"] != "password=keep" {
+		t.Errorf("entry %v", first)
+	}
+
+	if second["message"] != "paid" || second["api_key"] != "[redacted]" || second["host"] != "shop-web-1" {
+		t.Errorf("JSON line %v", second)
 	}
 }

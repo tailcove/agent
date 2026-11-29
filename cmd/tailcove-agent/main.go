@@ -37,6 +37,9 @@ exists) with environment variables on top: TAILCOVE_TOKEN, TAILCOVE_ENDPOINT,
 TAILCOVE_HOST, TAILCOVE_LOG_PATHS (comma separated), TAILCOVE_METRICS (true or
 false), TAILCOVE_METRICS_INTERVAL, TAILCOVE_STATE_FILE.
 
+Secrets are masked before a line leaves this host: TAILCOVE_MASK_SECRETS=false
+turns that off, and TAILCOVE_SECRET_KEYS (comma separated) adds key names to mask.
+
 On a Kubernetes node (a DaemonSet), TAILCOVE_KUBERNETES=true follows every pod's
 logs under /var/log/pods and reports container and pod CPU and memory; the
 "kubernetes" block of the configuration file tunes it (see the docs).
@@ -108,6 +111,10 @@ func run(args []string) int {
 	defer stop()
 
 	log.Printf("tailcove-agent %s sending to %s as host %q (%d log source(s), metrics %v, kubernetes %v, journald %v, docker %v)", version, cfg.Endpoint, cfg.Host, len(cfg.Logs), cfg.MetricsEnabled(), cfg.Kubernetes.Enabled, cfg.Journald.Enabled, cfg.Docker.Enabled)
+
+	if !cfg.MaskSecretsEnabled() {
+		log.Print("secret masking is off (mask_secrets is false): log lines are sent as they are read")
+	}
 
 	running := &agent.Agent{Config: cfg, Sender: post, State: agent.LoadState(cfg.StateFile), Logf: log.Printf}
 

@@ -77,11 +77,44 @@ variables on top:
   `TAILCOVE_HOST` (default: the machine's hostname), `TAILCOVE_LOG_PATHS`
   (comma separated), `TAILCOVE_METRICS` (`true` or `false`),
   `TAILCOVE_METRICS_INTERVAL`, `TAILCOVE_HEARTBEAT` (`true` or `false`),
-  `TAILCOVE_HEARTBEAT_INTERVAL`, `TAILCOVE_STATE_FILE`.
+  `TAILCOVE_HEARTBEAT_INTERVAL`, `TAILCOVE_STATE_FILE`, `TAILCOVE_MASK_SECRETS`
+  (`true` or `false`), `TAILCOVE_SECRET_KEYS` (comma separated).
 - Only `true`, `false`, `1` and `0` are accepted for a switch; anything else is
   an error, not a silent default.
 - A plain `http` endpoint is refused unless it is on this machine or you set
   `"insecure": true`, because the token would travel in the clear.
+
+**Secret masking** is on by default. Before a line leaves the machine, the agent
+replaces the value after a key that names a secret with `[redacted]`
+(`password=hunter2`, `"api_key": "..."`, `Authorization: Bearer ...`,
+`?token=...`), and credentials it knows by their shape with `[key]`: JWTs, AWS
+access key ids, Stripe secret and webhook keys, GitHub, Slack and Google API
+tokens, and whole `-----BEGIN ... PRIVATE KEY-----` blocks. In a line that's a
+JSON object, a field whose name is a secret (`password`, `db_password`,
+`x-api-key`, `client_secret`, `cookies`, ...) loses its whole value, even a nested
+object; `true`, `false` and `null` stay, so `"has_password": true` still reads
+right. Names like `max_tokens` or `password_changed_at` aren't touched. Only the
+line itself is masked: the host, file name, journald unit and container details
+the agent adds are sent as they are. The rules are the same ones Tailcove's own
+masking uses, so a line looks the same whichever side masked it.
+
+```json
+{
+  "token": "YOUR_SOURCE_TOKEN",
+  "logs": [{ "path": "/var/log/myapp/app.log" }],
+  "mask_secrets": true,
+  "secret_keys": ["customer_ssn", "iban"]
+}
+```
+
+- `secret_keys` adds your own field names. They're compared without case, `-`,
+  `_`, `.` or spaces, and match whole names, so `customer_ssn` also covers
+  `customerSsn` and `Customer-SSN` but not `customer_ssn_hint`.
+  `TAILCOVE_SECRET_KEYS` (comma separated) sets the same list.
+- `"mask_secrets": false` or `TAILCOVE_MASK_SECRETS=false` sends lines exactly
+  as they're read; the agent says so in its log when it starts.
+- A line that can't be masked for any reason is sent as
+  `[redacted: masking failed]`, never as it was.
 
 `tailcove-agent check` validates the configuration and asks the API whether the
 token is accepted. `tailcove-agent version` prints the version.
@@ -140,7 +173,8 @@ so structured logs keep their fields. Files are followed through rotation and
 truncation, globs pick up files created later, and where each file got to is
 saved, so a restart neither repeats nor skips lines. A new file that was already
 there is followed from its end unless you set `from_beginning`. Lines over 64 KB
-are cut and marked.
+are cut and marked. Secrets in a line are masked before it's sent (see
+Configure).
 
 **Metrics.** Every interval (30 seconds by default, at least 10), on Linux and macOS:
 CPU usage, load, memory, swap, uptime, and per mount and per interface disk and
