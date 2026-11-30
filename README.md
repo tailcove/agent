@@ -288,6 +288,16 @@ with `deploys:write` and `deploys:read`:
     TAILCOVE_API_TOKEN: ${{ secrets.TAILCOVE_API_TOKEN }}
 ```
 
+On a pull request, record the preview deploy instead. The pull request number, its head commit and its branch are read
+from GitHub Actions, GitLab, Bitbucket, CircleCI or Vercel, or pass `--pull-request` and `--branch`. The check then
+looks for error patterns your production source hasn't logged in the past week, and the answer shows on the pull
+request as "Tailcove preview check":
+
+```yaml
+- name: Check the preview
+  run: tailcove deploy --source checkout-preview --env preview --wait
+```
+
 Upload a build's source maps, so a stack trace from your minified bundle points
 at your own files. Each `.js.map` under the directory belongs to the file at
 `--url-prefix` plus its path there, without `.map`. The token needs

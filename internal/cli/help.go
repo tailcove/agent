@@ -123,10 +123,13 @@ worse, so a CI pipeline can stop there.
 
   --source S        the source (id or name)
   --version V       the version (default: the short commit sha)
-  --sha SHA         the commit (default: GITHUB_SHA, CI_COMMIT_SHA,
-                    BITBUCKET_COMMIT, CIRCLE_SHA1, VERCEL_GIT_COMMIT_SHA, then
-                    git rev-parse HEAD)
-  --env E           the environment, such as production
+  --sha SHA         the commit (default: a pull request's head commit, then
+                    GITHUB_SHA, CI_COMMIT_SHA, BITBUCKET_COMMIT, CIRCLE_SHA1,
+                    VERCEL_GIT_COMMIT_SHA, then git rev-parse HEAD)
+  --env E           the environment, such as production or preview
+  --pull-request N  the pull request a preview deploy builds (default: read
+                    from GitHub Actions, GitLab, Bitbucket, CircleCI or Vercel)
+  --branch B        the branch (default: the pull request's branch)
   --description D   a note, such as the commit title
   --rollback        record a rollback instead of a deploy
   --wait            wait for the deploy check
@@ -134,10 +137,13 @@ worse, so a CI pipeline can stop there.
   --json            print the deploy as JSON
 
 With --wait the exit code is 0 when the check says healthy, no data or
-skipped, and 1 when it says regressed or doesn't finish in time.
+skipped, and 1 when it says regressed or doesn't finish in time. A deploy
+with a pull request, or a preview environment, gets the preview check: new
+error patterns your production source hasn't logged, and new issues.
 
-Example:
+Examples:
   tailcove deploy --source checkout-api --version "$GITHUB_REF_NAME" --wait
+  tailcove deploy --source checkout-preview --env preview --wait
 `,
 	"sourcemaps": `Usage: tailcove sourcemaps upload DIR --source S --url-prefix URL [flags]
 
