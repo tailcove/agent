@@ -40,7 +40,8 @@ sudo dnf install ./tailcove-agent-<version>-1.x86_64.rpm     # or: sudo rpm -i -
 sudo systemctl enable --now tailcove-agent
 ```
 
-The package installs `/usr/bin/tailcove-agent` and the unit, creates a
+The package installs `/usr/bin/tailcove-agent` and the unit (and the
+[command line tool](#command-line) as `/usr/bin/tailcove`), creates a
 `tailcove-agent` user (in the `adm` and `systemd-journal` groups, never `docker`),
 and writes `/etc/tailcove-agent.json` once, from the example, readable by root and
 the service only. It does not start a service that has no token. Upgrading keeps
@@ -210,10 +211,103 @@ uptime, disk and network) are read by running macOS's own `top`, `sysctl`,
 Docker are Linux features of the agent, and Docker Desktop's socket is not
 supported.
 
+## Command line
+
+The releases also have `tailcove`, a small command line tool for your terminal
+and your CI jobs. It tails and searches your logs, sends any program's output to
+a source, sets up a project, records deploys and uploads source maps. It's one
+static binary for Linux and macOS (amd64 and arm64), and the `.deb` and `.rpm`
+packages above install it as `/usr/bin/tailcove`.
+
+```sh
+curl -fsSL https://github.com/tailcove/agent/releases/latest/download/tailcove_linux_amd64.tar.gz | tar -xz tailcove
+sudo install tailcove /usr/local/bin/
+```
+
+On a Mac, download `tailcove_darwin_arm64.tar.gz` (Apple silicon) or
+`tailcove_darwin_amd64.tar.gz` (Intel) instead. Each release lists the archives'
+SHA-256 sums in `checksums.txt`.
+
+Log in once. `tailcove login` shows a code and opens the activation page in your
+browser; when you approve it there, the token is saved in
+`~/.config/tailcove/config.json`, readable by you only. `tailcove whoami` says
+which team and user that is, and `tailcove logout` forgets it.
+
+```sh
+tailcove login
+tailcove sources
+```
+
+Follow a source as lines arrive, filtered with the search bar's query language.
+A source is named by its name or its id, and you can leave it out when your team
+has only one:
+
+```sh
+tailcove tail checkout-api level:error -host:canary
+```
+
+Search the last two hours, newest first. Add `--json` for one JSON object per
+line, ready for `jq`:
+
+```sh
+tailcove search checkout-api 'status>=500' --since 2h --limit 50
+```
+
+Send a program's output to a source. Each line still shows in your terminal the
+moment it's written, and goes to Tailcove in batches with the level read from the
+line. If Tailcove can't be reached, the lines are dropped with a warning on
+stderr; the pipe itself never stops or fails because of it. This uses the
+source's ingest token, not your login:
+
+```sh
+npm start 2>&1 | TAILCOVE_SOURCE_TOKEN=your-source-token tailcove pipe
+```
+
+Set up a project. Run in its directory, `tailcove init` works out what it is
+(Laravel, Node, a browser or React Native app, Python or Flutter, and the agent
+for anything else), picks or makes a source, installs the client package once you
+say yes, and sends a test line. For an app that runs on a server it adds
+`TAILCOVE_TOKEN` to `.env`, without ever replacing one that's there; a browser or
+mobile app gets a public key instead, so it says where to make one:
+
+```sh
+cd my-app && tailcove init
+```
+
+Stop a CI pipeline when a deploy makes things worse. `tailcove deploy` records the
+deploy, with the commit from `GITHUB_SHA` (or GitLab's, Bitbucket's, CircleCI's
+and Vercel's variables, or git). With `--wait` it then waits for the deploy check
+and exits 1 when the check says the deploy regressed, 0 when it's healthy or
+there was nothing to compare. In CI, use a token made under Settings, API tokens
+with `deploys:write` and `deploys:read`:
+
+```yaml
+- name: Record the deploy and wait for its check
+  run: tailcove deploy --source checkout-api --version "$GITHUB_REF_NAME" --env production --wait --timeout 20m
+  env:
+    TAILCOVE_API_TOKEN: ${{ secrets.TAILCOVE_API_TOKEN }}
+```
+
+Upload a build's source maps, so a stack trace from your minified bundle points
+at your own files. Each `.js.map` under the directory belongs to the file at
+`--url-prefix` plus its path there, without `.map`. The token needs
+`sourcemaps:write`:
+
+```sh
+tailcove sourcemaps upload dist/assets --source web --url-prefix https://app.example.com/assets --release "$GITHUB_SHA"
+```
+
+Every command takes `--api` (or `TAILCOVE_API_URL`) to talk to another Tailcove,
+and `--token` (or `TAILCOVE_API_TOKEN`) instead of the saved login. `tailcove help`
+lists the commands and `tailcove help deploy` shows a command's flags. It exits
+with 0 when the command worked, 1 when it didn't (or the deploy regressed) and 2
+for a command or flag it can't use.
+
 ## Build
 
 ```sh
 go build ./cmd/tailcove-agent
+go build ./cmd/tailcove       # the command line tool
 go test -race ./...
 sh tests/install_test.sh      # install.sh against a release built on the spot
 sh tests/package_test.sh      # the .deb and .rpm: contents and maintainer scripts
@@ -226,10 +320,10 @@ Go 1.24 or newer; the standard library is the only dependency.
 
 Pushing a `v*` tag runs the publish workflow. It first builds the packages and
 installs them for real (the `.deb` on a runner, the `.rpm` in Fedora, AlmaLinux
-and openSUSE containers); only then does it build the Linux and macOS binaries,
-attach them and the packages to a GitHub release with `checksums.txt`,
-`SHA256SUMS` and `install.sh`, and push `ghcr.io/tailcove/agent`. No registry
-token is stored anywhere. The `ci` workflow runs the tests on Linux and macOS,
+and openSUSE containers); only then does it build the Linux and macOS binaries
+of the agent and of `tailcove`, attach them and the packages to a GitHub release
+with `checksums.txt`, `SHA256SUMS` and `install.sh`, and push
+`ghcr.io/tailcove/agent`. No registry token is stored anywhere. The `ci` workflow runs the tests on Linux and macOS,
 builds for every target, and runs the same package installs on every change.
 
 ## Help and feedback

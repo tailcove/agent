@@ -48,6 +48,7 @@ jobs:
           set -eu
           sudo dpkg -i packages/tailcove-agent_*_amd64.deb
           tailcove-agent version
+          tailcove version
           id tailcove-agent
           test -f /etc/tailcove-agent.json
           test "$(stat -c %a /etc/tailcove-agent.json)" = 640
@@ -73,6 +74,7 @@ jobs:
           sudo dpkg -r tailcove-agent
           test -f /etc/tailcove-agent.json
           ! test -e /usr/bin/tailcove-agent
+          ! test -e /usr/bin/tailcove
           sudo dpkg -P tailcove-agent
           ! test -e /etc/tailcove-agent.json
           ! id tailcove-agent 2>/dev/null
@@ -107,6 +109,7 @@ jobs:
           set -eu
           rpm -i --nodeps --nosignature packages/tailcove-agent-*.x86_64.rpm
           tailcove-agent version
+          tailcove version
           id tailcove-agent
           test -f /etc/tailcove-agent.json
           test "$(stat -c %a /etc/tailcove-agent.json)" = 640
@@ -123,4 +126,5 @@ jobs:
           set -eu
           rpm -e tailcove-agent
           ! test -e /usr/bin/tailcove-agent
+          ! test -e /usr/bin/tailcove
           test -f /etc/tailcove-agent.json

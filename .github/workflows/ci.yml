@@ -54,7 +54,9 @@ jobs:
       - name: Vet
         run: go vet ./...
       - name: Build
-        run: go build -o /dev/null ./cmd/tailcove-agent
+        run: |
+          go build -o /dev/null ./cmd/tailcove-agent
+          go build -o /dev/null ./cmd/tailcove
 
   packages:
     uses: ./.github/workflows/packages.yml
