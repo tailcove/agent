@@ -14,6 +14,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -63,7 +64,12 @@ type App struct {
 	IgnoreSIGPIPE func()
 
 	timing timing
-	input  *bufio.Reader // Stdin, read a line at a time by init's questions
+
+	// forward, while dev runs a command, takes the signals main hands over
+	// through Signal.
+	forwardMu sync.Mutex
+	forward   func(os.Signal)
+	input     *bufio.Reader // Stdin, read a line at a time by init's questions
 }
 
 // timing holds the waits the commands use; the tests shorten them.
@@ -74,6 +80,8 @@ type timing struct {
 	pipeFinalFlush time.Duration // how long pipe tries to send what is left when it ends
 	pipeBackoff    time.Duration // the first wait between two attempts of a pipe batch
 	pipeRequest    time.Duration // how long one pipe request may take
+	devRegister    time.Duration // how long dev waits for its source before running the command anyway
+	devDrain       time.Duration // how long dev reads a command's output after it ends (a child it left behind may hold it open)
 	deployPoll     time.Duration // between two looks at a deploy check
 	retryBase      time.Duration // the first wait before an API request is tried again
 	uploadBackoff  time.Duration // the first wait before a source map upload is tried again
@@ -87,6 +95,8 @@ func defaultTiming() timing {
 		pipeFinalFlush: 5 * time.Second,
 		pipeBackoff:    time.Second,
 		pipeRequest:    10 * time.Second,
+		devRegister:    15 * time.Second,
+		devDrain:       2 * time.Second,
 		deployPoll:     10 * time.Second,
 		retryBase:      time.Second,
 		uploadBackoff:  2 * time.Second,
@@ -145,12 +155,18 @@ func (a *App) exitCode(ctx context.Context, err error) int {
 		return exitOK
 	}
 
+	var exit *exitError
+
+	// The exit code of the command dev ran is passed on as it is, Ctrl-C or not.
+	if errors.As(err, &exit) && exit.final {
+		return exit.code
+	}
+
 	// Whatever went wrong after Ctrl-C is the stop the person asked for.
 	if ctx.Err() != nil {
 		return exitInterrupted
 	}
 
-	var exit *exitError
 	if errors.As(err, &exit) {
 		if exit.message != "" {
 			fmt.Fprintf(a.Stderr, "tailcove: %s\n", exit.message)
@@ -246,6 +262,8 @@ func (a *App) run(ctx context.Context, args []string) error {
 		return a.search(ctx, g, rest)
 	case "pipe":
 		return a.pipe(ctx, g, rest)
+	case "dev":
+		return a.dev(ctx, g, rest)
 	case "init":
 		return a.initProject(ctx, g, rest)
 	case "deploy":
@@ -290,6 +308,30 @@ func (a *App) help(args []string) error {
 	return nil
 }
 
+// Signal is how main hands over a SIGINT or SIGTERM. While dev runs a
+// command the signal is passed on to it and Signal returns true; otherwise it
+// returns false and main stops the command as usual.
+func (a *App) Signal(sig os.Signal) bool {
+	a.forwardMu.Lock()
+	forward := a.forward
+	a.forwardMu.Unlock()
+
+	if forward == nil {
+		return false
+	}
+
+	forward(sig)
+
+	return true
+}
+
+func (a *App) setForward(forward func(os.Signal)) {
+	a.forwardMu.Lock()
+	defer a.forwardMu.Unlock()
+
+	a.forward = forward
+}
+
 // notice writes one line for the person at the terminal to stderr, so it
 // never mixes with the output another program reads.
 func (a *App) notice(format string, args ...any) {
@@ -302,6 +344,7 @@ type exitError struct {
 	code    int
 	message string
 	command string // a usage error points at this command's help
+	final   bool   // the exit code of a command dev ran, kept even after Ctrl-C
 }
 
 func (e *exitError) Error() string {

@@ -11,6 +11,7 @@ Usage: tailcove <command> [flags]
   tail [SOURCE] [QUERY]     print new lines as they arrive
   search [SOURCE] [QUERY]   search lines, newest first
   pipe                      pass stdin through and send each line to a source
+  dev -- COMMAND            run a command and send its output to a dev source
   init                      set up Tailcove in the project in this directory
   deploy                    record a deploy; --wait gates CI on the deploy check
   sourcemaps upload DIR     upload a build's source maps
@@ -100,6 +101,29 @@ TAILCOVE_SECRET_KEYS (comma separated) adds key names to mask.
 
 Example:
   npm start 2>&1 | TAILCOVE_SOURCE_TOKEN=your-source-token tailcove pipe
+`,
+	"dev": `Usage: tailcove dev [flags] -- COMMAND [ARGS...]
+
+Runs a command for local development, with its output in your terminal as
+usual, and sends every line of it to a dev source of your own: one per
+machine and project, made the first time and deleted a while after the last
+run. Live tail for it opens in your browser.
+
+If Tailcove can't be reached or you're not logged in, it says so and runs the
+command anyway, without sending anything. Ctrl-C and SIGTERM go to the
+command (and the programs it started), and tailcove exits with its exit code.
+The token needs sources:write.
+
+  --project NAME   the project (default: this directory's name)
+  --level L        the level of every line (default: read from the line)
+  --no-open        don't open live tail in the browser
+
+Lines are sent like with tailcove pipe: in batches, secrets masked, and with
+context.stream set to stdout or stderr.
+
+Examples:
+  tailcove dev -- npm run dev
+  tailcove dev --project api -- php artisan serve
 `,
 	"init": `Usage: tailcove init [flags]
 

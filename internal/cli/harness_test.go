@@ -105,6 +105,8 @@ func newHarness(t *testing.T) *harness {
 			pipeFinalFlush: 2 * time.Second,
 			pipeBackoff:    time.Millisecond,
 			pipeRequest:    2 * time.Second,
+			devRegister:    10 * time.Second,
+			devDrain:       2 * time.Second,
 			deployPoll:     10 * time.Second,
 			retryBase:      time.Second,
 			uploadBackoff:  time.Second,

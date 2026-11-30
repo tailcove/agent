@@ -50,11 +50,9 @@ func (a *App) pipe(ctx context.Context, g globals, args []string) error {
 		return err
 	}
 
-	level := ""
-	if *levelFlag != "" {
-		if level = normalizeLevel(*levelFlag); level == "" {
-			return usageError("pipe", "--level %q isn't a level (debug, info, notice, warning, error, critical, alert, emergency)", *levelFlag)
-		}
+	level, err := parseLevel("pipe", *levelFlag)
+	if err != nil {
+		return err
 	}
 
 	// The ingest token, not an API token: --token here is the source's token.
@@ -68,36 +66,63 @@ func (a *App) pipe(ctx context.Context, g globals, args []string) error {
 		return err
 	}
 
-	var masker *mask.Masker
-
-	if value := a.Getenv("TAILCOVE_MASK_SECRETS"); value == "" {
-		masker = mask.New(splitList(a.Getenv("TAILCOVE_SECRET_KEYS")))
-	} else {
-		on, err := config.ParseBool(value)
-		if err != nil {
-			return usageError("pipe", "TAILCOVE_MASK_SECRETS: %v", err)
-		}
-
-		if on {
-			masker = mask.New(splitList(a.Getenv("TAILCOVE_SECRET_KEYS")))
-		}
+	masker, err := a.secretMasker("pipe")
+	if err != nil {
+		return err
 	}
 
 	if a.IgnoreSIGPIPE != nil {
 		a.IgnoreSIGPIPE()
 	}
 
-	p := &piper{
+	p := a.newPiper("tailcove pipe", endpoint, token, firstNonEmpty(*hostFlag, a.hostname()), level, masker)
+	p.tokenHint = "; check TAILCOVE_SOURCE_TOKEN"
+
+	return p.run(ctx)
+}
+
+// parseLevel reads --level: empty, or one of the levels the endpoint knows.
+func parseLevel(command, value string) (string, error) {
+	if value == "" {
+		return "", nil
+	}
+
+	level := normalizeLevel(value)
+	if level == "" {
+		return "", usageError(command, "--level %q isn't a level (debug, info, notice, warning, error, critical, alert, emergency)", value)
+	}
+
+	return level, nil
+}
+
+// secretMasker is what masks secrets in the lines sent, or nil when
+// TAILCOVE_MASK_SECRETS turns that off.
+func (a *App) secretMasker(command string) (*mask.Masker, error) {
+	if value := a.Getenv("TAILCOVE_MASK_SECRETS"); value != "" {
+		on, err := config.ParseBool(value)
+		if err != nil {
+			return nil, usageError(command, "TAILCOVE_MASK_SECRETS: %v", err)
+		}
+
+		if !on {
+			return nil, nil
+		}
+	}
+
+	return mask.New(splitList(a.Getenv("TAILCOVE_SECRET_KEYS"))), nil
+}
+
+func (a *App) newPiper(name, endpoint, token, host, level string, masker *mask.Masker) *piper {
+	return &piper{
 		app:      a,
+		name:     name,
 		endpoint: endpoint,
 		token:    token,
-		host:     firstNonEmpty(*hostFlag, a.hostname()),
+		host:     host,
 		level:    level,
 		masker:   masker,
 		queue:    newLineQueue(pipeQueueLines, pipeQueueBytes),
 	}
-
-	return p.run(ctx)
 }
 
 // pipeEndpoint is --endpoint, TAILCOVE_ENDPOINT, or the ingest endpoint of
@@ -123,13 +148,15 @@ func (a *App) pipeEndpoint(g globals, flagValue string) (string, error) {
 // piper is one tailcove pipe: a reader that copies stdin to stdout and queues
 // each line, and a sender that posts the queue in batches.
 type piper struct {
-	app      *App
-	endpoint string
-	token    string
-	host     string
-	level    string
-	masker   *mask.Masker
-	queue    *lineQueue
+	app       *App
+	name      string // what its notices start with: tailcove pipe, tailcove dev
+	tokenHint string // added to the notice that the ingest token was refused
+	endpoint  string
+	token     string
+	host      string
+	level     string
+	masker    *mask.Masker
+	queue     *lineQueue
 
 	// Only the sender touches these; run reads them after the sender is done.
 	failing     bool  // the last batch didn't get through
@@ -142,6 +169,7 @@ type pipeLine struct {
 	text      string
 	truncated bool
 	at        time.Time
+	stream    string // stdout or stderr for tailcove dev, empty for pipe
 }
 
 func (p *piper) run(ctx context.Context) error {
@@ -149,15 +177,12 @@ func (p *piper) run(ctx context.Context) error {
 
 	go func() { read <- p.read(p.app.Stdin, p.app.Stdout) }()
 
-	sendCtx, stopSending := context.WithCancel(context.Background())
-	sent := make(chan struct{})
-
-	go p.send(sendCtx, sent)
+	finish := p.startSending()
 
 	select {
 	case err := <-read:
 		if err != nil {
-			p.app.notice("tailcove pipe: reading stdin failed: %v", err)
+			p.app.notice("%s: reading stdin failed: %v", p.name, err)
 		}
 	case <-ctx.Done():
 		// Ctrl-C reaches the program that writes to the pipe too: give it a
@@ -172,14 +197,27 @@ func (p *piper) run(ctx context.Context) error {
 		grace.Stop()
 	}
 
-	stopSending()
-	<-sent
-
-	if dropped := p.dropped(); dropped > 0 {
-		p.app.notice("tailcove pipe: %s couldn't be sent to Tailcove", plural(int(dropped), "line"))
-	}
+	finish()
 
 	return nil
+}
+
+// startSending starts the sender. finish stops it once what is queued has
+// been sent (or pipeFinalFlush has passed) and says how many lines were lost.
+func (p *piper) startSending() (finish func()) {
+	ctx, stop := context.WithCancel(context.Background())
+	sent := make(chan struct{})
+
+	go p.send(ctx, sent)
+
+	return func() {
+		stop()
+		<-sent
+
+		if dropped := p.dropped(); dropped > 0 {
+			p.app.notice("%s: %s couldn't be sent to Tailcove", p.name, plural(int(dropped), "line"))
+		}
+	}
 }
 
 // read copies in to out as it comes, a line at a time, and queues each line.
@@ -193,7 +231,7 @@ func (p *piper) read(in io.Reader, out io.Writer) error {
 
 	gone := func(err error) {
 		broken = true
-		p.app.notice("tailcove pipe: can't write to stdout any more (%v); still sending lines", err)
+		p.app.notice("%s: can't write to stdout any more (%v); still sending lines", p.name, err)
 	}
 
 	write := func(chunk []byte) {
@@ -237,7 +275,7 @@ func (p *piper) read(in io.Reader, out io.Writer) error {
 		// A line ends at a newline, or at the end of the input when it has no
 		// newline of its own.
 		if err == nil || (!errors.Is(err, bufio.ErrBufferFull) && len(line) > 0) {
-			p.enqueue(line, truncated)
+			p.enqueue(line, truncated, "")
 			line, truncated = line[:0], false
 		}
 
@@ -260,13 +298,13 @@ func (p *piper) read(in io.Reader, out io.Writer) error {
 	}
 }
 
-func (p *piper) enqueue(raw []byte, truncated bool) {
+func (p *piper) enqueue(raw []byte, truncated bool, stream string) {
 	text := strings.TrimRight(string(raw), "\r\n")
 	if strings.TrimSpace(text) == "" {
 		return
 	}
 
-	if !p.queue.push(pipeLine{text: text, truncated: truncated, at: p.app.Now()}) {
+	if !p.queue.push(pipeLine{text: text, truncated: truncated, at: p.app.Now(), stream: stream}) {
 		p.queue.dropped.Add(1)
 	}
 }
@@ -367,21 +405,21 @@ func (p *piper) deliver(ctx context.Context, batch []pipeLine, body []byte) bool
 		switch {
 		case err == nil && status >= 200 && status < 300:
 			if p.failing {
-				p.app.notice("tailcove pipe: sending again (%s dropped meanwhile)", plural(int(p.dropped()-p.droppedFrom), "line"))
+				p.app.notice("%s: sending again (%s dropped meanwhile)", p.name, plural(int(p.dropped()-p.droppedFrom), "line"))
 			}
 
 			p.failing = false
 
 			return true
 		case err == nil && (status == http.StatusUnauthorized || status == http.StatusForbidden):
-			p.app.notice("tailcove pipe: the ingest token was refused (HTTP %d), so no lines are sent; check TAILCOVE_SOURCE_TOKEN", status)
+			p.app.notice("%s: the ingest token was refused (HTTP %d), so no lines are sent%s", p.name, status, p.tokenHint)
 
 			p.refused = true
 			p.lost += int64(len(batch))
 
 			return true
 		case err == nil && (status == http.StatusBadRequest || status == http.StatusRequestEntityTooLarge || status == http.StatusUnprocessableEntity):
-			p.app.notice("tailcove pipe: Tailcove refused %s (HTTP %d); they were dropped", plural(len(batch), "line"), status)
+			p.app.notice("%s: Tailcove refused %s (HTTP %d); they were dropped", p.name, plural(len(batch), "line"), status)
 
 			p.lost += int64(len(batch))
 
@@ -405,7 +443,7 @@ func (p *piper) deliver(ctx context.Context, batch []pipeLine, body []byte) bool
 	}
 
 	if !p.failing {
-		p.app.notice("tailcove pipe: can't send to Tailcove (%s); lines are dropped until it answers", reason)
+		p.app.notice("%s: can't send to Tailcove (%s); lines are dropped until it answers", p.name, reason)
 
 		p.failing, p.droppedFrom = true, p.dropped()
 	}
@@ -476,7 +514,7 @@ func (p *piper) entry(line pipeLine) map[string]any {
 
 	if !line.truncated {
 		if object := jsonObject(text); object != nil {
-			return p.objectEntry(object, text, line.at)
+			return p.objectEntry(object, text, line.at, line.stream)
 		}
 	}
 
@@ -485,15 +523,23 @@ func (p *piper) entry(line pipeLine) map[string]any {
 		message = cutText(message, pipeMaxLine-len(truncationMark)) + truncationMark
 	}
 
-	return map[string]any{
+	entry := map[string]any{
 		"message": message,
 		"level":   p.levelOf(message),
 		"ts":      line.at.UTC().Format(time.RFC3339Nano),
 		"host":    p.host,
 	}
+
+	if line.stream != "" {
+		entry["context"] = map[string]any{"stream": line.stream}
+	}
+
+	return entry
 }
 
-func (p *piper) objectEntry(object map[string]any, text string, at time.Time) map[string]any {
+// objectEntry is the entry of a line that is a JSON object. A stream (from
+// tailcove dev) goes into context, unless the line has a stream field itself.
+func (p *piper) objectEntry(object map[string]any, text string, at time.Time, stream string) map[string]any {
 	take := func(keys ...string) (any, bool) {
 		for _, key := range keys {
 			if value, ok := object[key]; ok && value != nil {
@@ -562,6 +608,10 @@ func (p *piper) objectEntry(object map[string]any, text string, at time.Time) ma
 		if _, taken := context[key]; !taken {
 			context[key] = value
 		}
+	}
+
+	if _, taken := context["stream"]; stream != "" && !taken {
+		context["stream"] = stream
 	}
 
 	if len(context) > 0 {

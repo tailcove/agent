@@ -313,6 +313,32 @@ lists the commands and `tailcove help deploy` shows a command's flags. It exits
 with 0 when the command worked, 1 when it didn't (or the deploy regressed) and 2
 for a command or flag it can't use.
 
+### Local development
+
+Run your dev server through `tailcove dev` and its output goes to Tailcove as
+well as your terminal. The first run makes a dev source of your own for this
+machine and project (named like `dev · my-laptop · my-app`), later runs reuse
+it, and it's deleted a while after the last run, so there's nothing to clean
+up. Live tail for it opens in your browser:
+
+```sh
+tailcove dev -- npm run dev
+tailcove dev --project api -- php artisan serve
+```
+
+Everything after `--` is the command. It keeps your keyboard, and its output
+shows the moment it's written, unchanged; each line is also sent the way
+`tailcove pipe` sends it, with `context.stream` set to `stdout` or `stderr`.
+Ctrl-C and SIGTERM go to the command and the programs it started, and `tailcove
+dev` exits with the command's exit code. It uses your login (`tailcove login`,
+or a token with `sources:write` in `TAILCOVE_API_TOKEN`). When Tailcove can't be
+reached or you're not logged in, it prints one warning and runs the command
+anyway. `--project` names the project (the directory's name by default),
+`--level` sets the level of every line and `--no-open` keeps the browser shut.
+The command writes to a pipe rather than the terminal, so a tool that colors its
+output only on a terminal needs its own switch for that (`FORCE_COLOR=1` for most
+Node tools).
+
 ## Build
 
 ```sh
