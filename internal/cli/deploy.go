@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -21,12 +22,15 @@ type deployInfo struct {
 	Kind        string       `json:"kind"`
 	Environment string       `json:"environment"`
 	CommitSha   string       `json:"commitSha"`
+	PullRequest int          `json:"pullRequest"`
+	Branch      string       `json:"branch"`
 	Check       *deployCheck `json:"check"`
 }
 
 // deployCheck is the verdict on a deploy: pending until it has run, then
 // healthy, regressed, no_data or skipped.
 type deployCheck struct {
+	Kind      string        `json:"kind"`
 	Status    string        `json:"status"`
 	CheckedAt string        `json:"checked_at"`
 	Summary   *checkSummary `json:"summary"`
@@ -53,6 +57,8 @@ func (a *App) deploy(ctx context.Context, g globals, args []string) error {
 	version := fs.String("version", "", "")
 	sha := fs.String("sha", "", "")
 	environment := fs.String("env", "", "")
+	pullRequestText := fs.String("pull-request", "", "")
+	branch := fs.String("branch", "", "")
 	description := fs.String("description", "", "")
 	rollback := fs.Bool("rollback", false, "")
 	wait := fs.Bool("wait", false, "")
@@ -68,9 +74,19 @@ func (a *App) deploy(ctx context.Context, g globals, args []string) error {
 		return usageError("deploy", "--timeout: %v", err)
 	}
 
+	pr, err := a.pullRequest(*pullRequestText)
+	if err != nil {
+		return err
+	}
+
 	commit, err := a.commitSHA(ctx, *sha)
 	if err != nil {
 		return err
+	}
+
+	branchName := strings.TrimSpace(*branch)
+	if branchName == "" && pr.number > 0 {
+		branchName = pr.branch
 	}
 
 	name := strings.TrimSpace(*version)
@@ -111,6 +127,14 @@ func (a *App) deploy(ctx context.Context, g globals, args []string) error {
 		body["environment"] = *environment
 	}
 
+	if pr.number > 0 {
+		body["pull_request"] = pr.number
+	}
+
+	if branchName != "" {
+		body["branch"] = branchName
+	}
+
 	if *description != "" {
 		body["description"] = *description
 	}
@@ -139,6 +163,10 @@ func (a *App) deploy(ctx context.Context, g globals, args []string) error {
 	label := name
 	if commit != "" && !strings.HasPrefix(commit, strings.ToLower(name)) {
 		label += " (" + commit[:7] + ")"
+	}
+
+	if pr.number > 0 {
+		label += fmt.Sprintf(" for PR #%d", pr.number)
 	}
 
 	if !*wait {
@@ -288,6 +316,12 @@ func (a *App) commitSHA(ctx context.Context, given string) (string, error) {
 		return strings.ToLower(given), nil
 	}
 
+	// A pull request build: GitHub's GITHUB_SHA is a merge commit it makes for the run, and a status on it never shows on
+	// the pull request, so the head commit of the pull request comes first.
+	if head := a.ciPullRequest().head; head != "" {
+		return head, nil
+	}
+
 	for _, name := range ciCommitVariables {
 		value := strings.TrimSpace(a.Getenv(name))
 		if value == "" {
@@ -324,4 +358,142 @@ func decimal(value float64) string {
 	}
 
 	return strconv.FormatFloat(rounded, 'f', -1, 64)
+}
+
+// pullRequestInfo is the pull request a CI run builds: its number, head commit and branch, as far as the CI says.
+type pullRequestInfo struct {
+	number int
+	head   string
+	branch string
+}
+
+// pullRequest is --pull-request, or the pull request the CI run builds when the flag is left out.
+func (a *App) pullRequest(given string) (pullRequestInfo, error) {
+	detected := a.ciPullRequest()
+
+	if given = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(given), "#")); given != "" {
+		number, err := strconv.Atoi(given)
+		if err != nil || number < 1 || number > math.MaxUint32 {
+			return pullRequestInfo{}, usageError("deploy", "--pull-request %q isn't a pull request number", given)
+		}
+
+		if detected.number != number {
+			detected = pullRequestInfo{number: number}
+		}
+	}
+
+	return detected, nil
+}
+
+// ciPullRequest reads the pull request a CI run builds: GitHub Actions (the event file of a pull_request run), GitLab
+// merge request pipelines, Bitbucket, CircleCI and Vercel. A run that builds no pull request gives the zero value.
+func (a *App) ciPullRequest() pullRequestInfo {
+	if event := a.Getenv("GITHUB_EVENT_NAME"); event == "pull_request" || event == "pull_request_target" {
+		if info, ok := githubPullRequest(a.Getenv("GITHUB_EVENT_PATH")); ok {
+			if info.branch == "" {
+				info.branch = a.Getenv("GITHUB_HEAD_REF")
+			}
+
+			return info
+		}
+	}
+
+	if number := positive(a.Getenv("CI_MERGE_REQUEST_IID")); number > 0 {
+		return pullRequestInfo{
+			number: number,
+			head:   sha(a.Getenv("CI_MERGE_REQUEST_SOURCE_BRANCH_SHA")),
+			branch: firstSet(a.Getenv("CI_MERGE_REQUEST_SOURCE_BRANCH_NAME"), a.Getenv("CI_COMMIT_REF_NAME")),
+		}
+	}
+
+	if number := positive(a.Getenv("BITBUCKET_PR_ID")); number > 0 {
+		return pullRequestInfo{number: number, branch: a.Getenv("BITBUCKET_BRANCH")}
+	}
+
+	circle := a.Getenv("CIRCLE_PULL_REQUEST")
+	if slash := strings.LastIndex(circle, "/"); slash >= 0 {
+		circle = circle[slash+1:]
+	}
+
+	if number := firstPositive(circle, a.Getenv("CIRCLE_PR_NUMBER")); number > 0 {
+		return pullRequestInfo{number: number, branch: a.Getenv("CIRCLE_BRANCH")}
+	}
+
+	if number := positive(a.Getenv("VERCEL_GIT_PULL_REQUEST_ID")); number > 0 {
+		return pullRequestInfo{number: number, branch: a.Getenv("VERCEL_GIT_COMMIT_REF")}
+	}
+
+	return pullRequestInfo{}
+}
+
+// githubPullRequest reads the number, head commit and branch from a pull_request event file.
+func githubPullRequest(path string) (pullRequestInfo, bool) {
+	if path == "" {
+		return pullRequestInfo{}, false
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return pullRequestInfo{}, false
+	}
+
+	var event struct {
+		PullRequest struct {
+			Number int `json:"number"`
+			Head   struct {
+				Sha string `json:"sha"`
+				Ref string `json:"ref"`
+			} `json:"head"`
+		} `json:"pull_request"`
+	}
+
+	if json.Unmarshal(raw, &event) != nil || event.PullRequest.Number < 1 {
+		return pullRequestInfo{}, false
+	}
+
+	return pullRequestInfo{
+		number: event.PullRequest.Number,
+		head:   sha(event.PullRequest.Head.Sha),
+		branch: event.PullRequest.Head.Ref,
+	}, true
+}
+
+// positive is a whole number above zero, or 0.
+func positive(text string) int {
+	number, err := strconv.Atoi(strings.TrimSpace(text))
+	if err != nil || number < 1 || number > math.MaxUint32 {
+		return 0
+	}
+
+	return number
+}
+
+func firstPositive(texts ...string) int {
+	for _, text := range texts {
+		if number := positive(text); number > 0 {
+			return number
+		}
+	}
+
+	return 0
+}
+
+func firstSet(values ...string) string {
+	for _, value := range values {
+		if value = strings.TrimSpace(value); value != "" {
+			return value
+		}
+	}
+
+	return ""
+}
+
+// sha is a commit sha in lower case, or "" when the text isn't one.
+func sha(text string) string {
+	text = strings.TrimSpace(text)
+	if !commitShaPattern.MatchString(text) {
+		return ""
+	}
+
+	return strings.ToLower(text)
 }
