@@ -18,19 +18,29 @@ var version = "dev"
 func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 
+	app := cli.New(version)
+
 	// The first Ctrl-C (or SIGTERM) asks the running command to stop: tail
 	// stops, pipe flushes what it holds. A second one ends the program at once.
+	// While dev runs a command, every one is passed on to that command instead.
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 
 	go func() {
-		<-signals
-		cancel()
-		<-signals
-		os.Exit(130)
-	}()
+		stops := 0
 
-	app := cli.New(version)
+		for sig := range signals {
+			if app.Signal(sig) {
+				continue
+			}
+
+			if stops++; stops == 1 {
+				cancel()
+			} else {
+				os.Exit(130)
+			}
+		}
+	}()
 
 	// pipe keeps reading and sending when whatever reads its output goes away
 	// (tailcove pipe | head), so it asks for a closed stdout to be an error it
