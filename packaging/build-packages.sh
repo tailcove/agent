@@ -1,5 +1,6 @@
 #!/bin/sh
-# Builds the .deb and .rpm packages of tailcove-agent for amd64 and arm64.
+# Builds the .deb and .rpm packages of tailcove-agent for amd64 and arm64. They
+# also carry the tailcove command line tool, as /usr/bin/tailcove.
 #
 #   packaging/build-packages.sh 0.2.0 [outdir] [arch ...]
 #
@@ -39,7 +40,7 @@ mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 
 SUMMARY="Send logs and host metrics to Tailcove"
-DESCRIPTION="The Tailcove agent follows your log files, the systemd journal and (when enabled) Docker container logs, and reports CPU, memory, disk and network figures to your Tailcove source. One static binary, a systemd service, no dependencies."
+DESCRIPTION="The Tailcove agent follows your log files, the systemd journal and (when enabled) Docker container logs, and reports CPU, memory, disk and network figures to your Tailcove source. One static binary, a systemd service, no dependencies. The tailcove command line tool comes with it, to tail, search and pipe logs from a terminal."
 
 # The unit shipped in the repository points at /usr/local/bin (install.sh); the packages install to /usr/bin.
 sed 's|/usr/local/bin/tailcove-agent|/usr/bin/tailcove-agent|' packaging/tailcove-agent.service > "$WORK/tailcove-agent.service"
@@ -59,12 +60,15 @@ for ARCH in $ARCHES; do
     esac
 
     BIN="$WORK/tailcove-agent-$ARCH"
+    CLI="$WORK/tailcove-$ARCH"
     CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath -ldflags "-s -w -X main.version=$RAW" -o "$BIN" ./cmd/tailcove-agent
+    CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath -ldflags "-s -w -X main.version=$RAW" -o "$CLI" ./cmd/tailcove
 
     # ---- .deb ----
     TREE="$WORK/deb-$ARCH"
     mkdir -p "$TREE/DEBIAN" "$TREE/usr/bin" "$TREE/lib/systemd/system" "$TREE/usr/share/tailcove-agent" "$TREE/usr/share/doc/tailcove-agent"
     install -m 0755 "$BIN" "$TREE/usr/bin/tailcove-agent"
+    install -m 0755 "$CLI" "$TREE/usr/bin/tailcove"
     install -m 0644 "$WORK/tailcove-agent.service" "$TREE/lib/systemd/system/tailcove-agent.service"
     install -m 0644 "$WORK/tailcove-probe.service" "$TREE/lib/systemd/system/tailcove-probe.service"
     install -m 0644 tailcove-agent.example.json "$TREE/usr/share/tailcove-agent/tailcove-agent.example.json"
@@ -87,6 +91,9 @@ Description: $SUMMARY
  enabled, Docker container logs, and reports CPU, memory, disk and network
  figures to your Tailcove source. One static binary, a systemd service, no
  dependencies. Put your source token in /etc/tailcove-agent.json.
+ .
+ The tailcove command line tool comes with it, to tail, search and pipe
+ logs from a terminal.
 CONTROL
 
     scriptlet "$TREE/DEBIAN/postinst" 'case "$1" in configure) tc_post_install "${2:-}" ;; esac
@@ -112,6 +119,7 @@ exit 0'
     cat > "$RPM/files.json" <<MANIFEST
 [
   {"src": "$BIN", "dest": "/usr/bin/tailcove-agent", "mode": "755"},
+  {"src": "$CLI", "dest": "/usr/bin/tailcove", "mode": "755"},
   {"src": "$WORK/tailcove-agent.service", "dest": "/usr/lib/systemd/system/tailcove-agent.service", "mode": "644"},
   {"src": "$WORK/tailcove-probe.service", "dest": "/usr/lib/systemd/system/tailcove-probe.service", "mode": "644"},
   {"dest": "/usr/share/tailcove-agent", "mode": "755", "dir": true},

@@ -50,6 +50,11 @@ check grep -q 'ExecStart=/usr/bin/tailcove-agent' "$WORK/x/lib/systemd/system/ta
 check test ! -e "$WORK/x/etc/tailcove-agent.json"
 check test "$(stat -c %a "$WORK/x/usr/bin/tailcove-agent")" = 755
 
+# The command line tool comes in the same package, at the same version.
+check test -x "$WORK/x/usr/bin/tailcove"
+check test "$("$WORK/x/usr/bin/tailcove" version | cut -d' ' -f2)" = 9.9.9
+check test "$(stat -c %a "$WORK/x/usr/bin/tailcove")" = 755
+
 # Nothing in the package is owned by anyone but root, and every file has a checksum.
 check test -z "$(dpkg-deb -c "$DEB" | awk '$2 != "root/root"')"
 (cd "$WORK/x" && md5sum -c "$WORK/ctl/md5sums" >/dev/null) || { echo "FAIL: md5sums" >&2; failures=$((failures + 1)); }
